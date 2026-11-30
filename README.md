@@ -138,6 +138,26 @@ quelle requête vers `www.auchan.fr` → Headers de requête → Cookie).
 | `get_loyalty_history` | — | Historique des transactions de cagnotte des 3 derniers mois |
 | `get_orders` | `period?: string` | Historique des commandes (`10days`, `30days`, `3months`…) |
 | `get_favorites` | — | Liste des produits favoris avec prix actuels et promos en cours |
+| `list_shopping_lists` | — | Affiche les listes enregistrées dans le compte Auchan |
+| `get_shopping_list` | `list_id: string` | Affiche les articles, formats et disponibilités d’une liste |
+| `create_shopping_list` | `name: string` | Crée une liste nommée dans le compte Auchan |
+| `add_to_shopping_list` | `list_id: string`, `product_id: string` | Ajoute une référence précise à une liste |
+| `remove_from_shopping_list` | `list_id: string`, `product_id: string` | Retire une référence précise d’une liste |
+| `add_list_item_to_cart` | `list_id: string`, `product_id: string`, `quantity?: number` | Ajoute au panier la référence enregistrée dans la liste |
+
+### Courses à partir de ses listes
+
+Configurez `AUCHAN_BROWSER=firefox` avec un profil connecté à Auchan.fr. Pour un
+profil compatible dont l’emplacement diffère, comme Zen, définissez
+`AUCHAN_FIREFOX_PROFILE` sur le chemin absolu de son fichier `cookies.sqlite`.
+Sélectionnez le Drive sur Auchan.fr. Si vous utilisez aussi `set_store`, choisissez
+le même Drive dans le MCP.
+
+Par exemple, « Ajoute deux paquets de pâtes de ma liste Épicerie au panier » utilise
+la référence de la liste et son offre dans le Drive de la session. Les instructions
+du serveur invitent le client MCP à consulter toutes les listes si aucun nom
+n’est précisé et à demander un choix si plusieurs références correspondent.
+L’outil panier dédié exige les identifiants de la liste et du produit.
 
 ### Exemple de session Claude — courses
 
