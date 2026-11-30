@@ -3,7 +3,7 @@
  * Pas de dépendance externe (pas de cheerio / jsdom) : regex sur le HTML brut.
  */
 
-import { parsePrice, decode } from './html-utils.js';
+import { attr, parsePrice, decode } from './html-utils.js';
 
 export interface SearchProduct {
   productId: string;   // data-product-id
@@ -17,12 +17,6 @@ export interface SearchProduct {
   format?: string;     // span.product-attribute
   available: boolean;  // true si pas class "disabled" sur le quantity-selector
   catalogCode?: string;// href="/produit/pr-C1264653" → "C1264653"
-}
-
-/** Extrait la valeur d'un attribut HTML depuis une balise ouvrante. */
-function attr(tag: string, name: string): string | undefined {
-  const m = tag.match(new RegExp(`${name}="([^"]*)"`));
-  return m?.[1];
 }
 
 /**

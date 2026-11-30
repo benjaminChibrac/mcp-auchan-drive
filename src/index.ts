@@ -47,7 +47,13 @@ async function main(): Promise<void> {
   const locator = new StoreLocator(cookieProvider, throttler);
   const storeManager = new StoreManager();
 
-  const server = new McpServer({ name: 'auchan-drive', version: '0.1.0' });
+  const server = new McpServer({ name: 'auchan-drive', version: '0.1.0' }, {
+    instructions: 'Pour un ajout au panier demandé avec un terme générique, consulte les listes Auchan enregistrées. '
+      + 'Si aucune liste n’est nommée, examine toutes les listes et déduplique les résultats par productId. '
+      + 'Utilise add_list_item_to_cart si une seule référence correspond clairement. '
+      + 'Si le choix est ambigu, donne les libellés et formats et demande à l’utilisateur de choisir. '
+      + 'Si aucune référence ne convient ou si elle est indisponible, demande un choix avant tout ajout alternatif.',
+  });
 
   // ── 1. search_product ────────────────────────────────────────────────────────
   server.registerTool(
@@ -347,6 +353,79 @@ async function main(): Promise<void> {
       }
     },
   );
+
+  const listId = z.uuid().describe('Identifiant de la liste retourné par list_shopping_lists');
+  const listedProductId = z.uuid().describe('Identifiant exact du produit');
+
+  server.registerTool('list_shopping_lists', {
+    description: 'Affiche les listes de courses enregistrées dans le compte Auchan, avec leur nom et leur identifiant.',
+  }, async () => {
+    try {
+      return ok(await client.getShoppingLists());
+    } catch (err) {
+      return fail(err);
+    }
+  });
+
+  server.registerTool('get_shopping_list', {
+    description: 'Lit les articles, les références et la disponibilité dans le Drive de la session Auchan.',
+    inputSchema: { list_id: listId },
+  }, async ({ list_id }) => {
+    try {
+      return ok(await client.getShoppingList(list_id));
+    } catch (err) {
+      return fail(err);
+    }
+  });
+
+  server.registerTool('create_shopping_list', {
+    description: 'Crée une liste de courses nommée dans le compte Auchan.',
+    inputSchema: { name: z.string().trim().min(1).describe('Nom de la liste, par exemple Épicerie') },
+  }, async ({ name }) => {
+    try {
+      return ok(await client.createShoppingList(name));
+    } catch (err) {
+      return fail(err);
+    }
+  });
+
+  server.registerTool('add_to_shopping_list', {
+    description: 'Ajoute une référence précise à une liste Auchan. Pour un nouveau produit, utilise search_product et résous toute ambiguïté avant l’ajout.',
+    inputSchema: { list_id: listId, product_id: listedProductId },
+  }, async ({ list_id, product_id }) => {
+    try {
+      return ok(await client.addToShoppingList(list_id, product_id));
+    } catch (err) {
+      return fail(err);
+    }
+  });
+
+  server.registerTool('remove_from_shopping_list', {
+    description: 'Retire un article précis d’une liste Auchan. Les identifiants proviennent de get_shopping_list.',
+    inputSchema: { list_id: listId, product_id: listedProductId },
+  }, async ({ list_id, product_id }) => {
+    try {
+      return ok(await client.removeFromShoppingList(list_id, product_id));
+    } catch (err) {
+      return fail(err);
+    }
+  });
+
+  server.registerTool('add_list_item_to_cart', {
+    description: 'Ajoute au panier la référence exacte enregistrée dans une liste, en utilisant l’offre du Drive de la session Auchan. Si elle est indisponible, demande à l’utilisateur avant toute substitution.',
+    inputSchema: {
+      list_id: listId,
+      product_id: listedProductId,
+      quantity: z.number().int().min(1).default(1).describe('Nombre d’unités à ajouter au panier'),
+    },
+  }, async ({ list_id, product_id, quantity }) => {
+    try {
+      const store = await storeManager.getActiveStore();
+      return ok(await client.addListItemToCart(list_id, product_id, quantity, store?.storeId));
+    } catch (err) {
+      return fail(err);
+    }
+  });
 
   // ─── Connexion ───────────────────────────────────────────────────────────────
   const transport = new StdioServerTransport();
