@@ -17,6 +17,10 @@ import { parseFavoritesPage } from './favorites-parser.js';
 import { parseOrdersPage, type Order } from './orders-parser.js';
 import { parseLoyaltyHistoryPage, type LoyaltyTransaction } from './loyalty-history-parser.js';
 import { parseOrderDetailPage } from './order-detail-parser.js';
+import {
+  parseShoppingListLinks, parseShoppingListPage, parseShoppingListsPage, SHOPPING_LISTS_PATH,
+  type ShoppingList, type ShoppingListSummary,
+} from './shopping-list-parser.js';
 
 // ─── Types internes ───────────────────────────────────────────────────────────
 
@@ -29,6 +33,7 @@ interface RawCartLine {
   desiredQuantity: number;
   desiredType: string;
   offering?: {
+    actualQuantity?: number;
     context?: {
       seller?: { id: string; type: string };
     };
@@ -47,6 +52,8 @@ interface RawCartResponse {
 // ─── AuchanClient ─────────────────────────────────────────────────────────────
 
 export class AuchanClient {
+  private listCartWrites: Promise<unknown> = Promise.resolve();
+
   constructor(
     private readonly cookieProvider: CookieProvider,
     private readonly throttler: Throttler,
@@ -148,6 +155,74 @@ export class AuchanClient {
     return parseFavoritesPage(await response.text());
   }
 
+  async getShoppingLists(): Promise<ShoppingListSummary[]> {
+    const response = await this.request(`${this.baseUrl}${SHOPPING_LISTS_PATH}`, {
+      headers: { Accept: 'text/html' },
+    });
+    return parseShoppingListsPage(await response.text());
+  }
+
+  async getShoppingList(listId: string): Promise<ShoppingList> {
+    const response = await this.request(`${this.baseUrl}${SHOPPING_LISTS_PATH}/${encodeURIComponent(listId)}`, {
+      headers: { Accept: 'text/html' },
+    });
+    return parseShoppingListPage(await response.text(), listId);
+  }
+
+  async createShoppingList(name: string): Promise<ShoppingListSummary> {
+    const { fragment } = await this.postShoppingListForm('list-new/', { listName: name });
+    const created = typeof fragment === 'string' ? parseShoppingListLinks(fragment) : [];
+    if (created.length !== 1) {
+      throw new Error('Création de la liste non confirmée par Auchan. Vérifiez Mes listes avant de réessayer.');
+    }
+    return created[0];
+  }
+
+  async addToShoppingList(listId: string, productId: string): Promise<ShoppingList> {
+    await this.postShoppingListForm('list-add-item/', { wishlistId: listId, productId });
+    const list = await this.getShoppingList(listId);
+    if (!list.items.some((item) => item.productId === productId)) {
+      throw new Error('Auchan n’a pas confirmé l’ajout du produit à la liste.');
+    }
+    return list;
+  }
+
+  async removeFromShoppingList(listId: string, productId: string): Promise<ShoppingList> {
+    await this.postShoppingListForm('list-remove-item', { wishlistId: listId, productId });
+    const list = await this.getShoppingList(listId);
+    if (list.items.some((item) => item.productId === productId)) {
+      throw new Error('Auchan n’a pas confirmé le retrait du produit de la liste.');
+    }
+    return list;
+  }
+
+  private async postShoppingListForm(endpoint: string, fields: Record<string, string>): Promise<{ fragment?: unknown }> {
+    const response = await this.request(`${this.baseUrl}/wishlist/ajax/${endpoint}`, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { Accept: 'application/json' },
+      body: new URLSearchParams(fields),
+    });
+    return response.json() as Promise<{ fragment?: unknown }>;
+  }
+
+  async addListItemToCart(listId: string, productId: string, quantity = 1, storeId?: string): Promise<Cart> {
+    const list = await this.getShoppingList(listId);
+    const item = list.items.find((entry) => entry.productId === productId);
+    if (!item) throw new Error(`Produit absent de la liste ${list.name}.`);
+    const offer = item.offer;
+    if (!offer) throw new Error(`${item.name} est indisponible dans le Drive sélectionné sur Auchan.fr.`);
+    if (storeId && storeId !== offer.sellerId) {
+      throw new Error('Le Drive configuré dans le MCP diffère de celui de la session Auchan.fr. Alignez les deux Drives.');
+    }
+
+    const write = this.listCartWrites.then(() =>
+      this.addToCart(productId, offer.id, offer.sellerId, offer.sellerType, quantity, true),
+    );
+    this.listCartWrites = write.catch(() => undefined);
+    return write;
+  }
+
   /** Historique des commandes drive. */
   async getOrders(period: OrderPeriod = '3months'): Promise<Order[]> {
     const queryString = this.buildOrdersPeriodQuery(period);
@@ -196,20 +271,26 @@ export class AuchanClient {
     sellerId: string,
     sellerType: string,
     quantity = 1,
+    incrementExisting = false,
   ): Promise<Cart> {
     const [raw, cookie] = await Promise.all([
       this.getCartRaw(),
       this.cookieProvider.getCookie(),
     ]);
 
+    const existing = incrementExisting
+      ? raw.cart?.cart?.items?.find((line) => line.productId === productId && line.offerId === offerId)
+      : undefined;
+    const desiredQuantity = (existing?.desiredQuantity ?? 0) + quantity;
     const body = JSON.stringify({
       cartId: extractCartId(raw),
       items: [{
+        ...(existing && { id: existing.id }),
         productId,
         offerId,
         sellerId,
         sellerType,
-        desiredQuantity: quantity,
+        desiredQuantity,
         desiredType: 'DEFAULT',
       }],
       consentId: this.extractConsentId(cookie),
@@ -222,7 +303,14 @@ export class AuchanClient {
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body,
     });
-    return mapCart(await response.json());
+    const updated = await response.json() as RawCartResponse;
+    if (incrementExisting && !updated.cart?.cart?.items?.some((line) =>
+      line.productId === productId && line.offerId === offerId && line.desiredQuantity === desiredQuantity
+      && (line.offering?.actualQuantity ?? desiredQuantity) === desiredQuantity,
+    )) {
+      throw new Error('Auchan n’a pas confirmé la quantité demandée. Consultez le panier avant de réessayer.');
+    }
+    return mapCart(updated);
   }
 
   /** Mise à jour de la quantité d'un article déjà dans le panier. */
